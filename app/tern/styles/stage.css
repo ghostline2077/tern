@@ -1406,7 +1406,9 @@
 		gap: 2px;
 		min-width: 0;
 		flex: 1 1 auto;
-		overflow: hidden;
+		overflow-x: auto;
+		overflow-y: hidden;
+		scrollbar-width: none;
 		font-family: var(--sans);
 	}
 	.tn-ftab {
@@ -1414,6 +1416,8 @@
 		align-items: center;
 		align-content: center;
 		gap: 4px;
+		flex: 0 1 auto;
+		max-width: 12rem;
 		min-width: 0;
 		height: 22px;
 		padding: 0 6px;
@@ -1443,14 +1447,15 @@
 		margin: 0;
 	}
 	.tn-ftab-x {
+		display: none;
 		width: 16px;
 		height: 16px;
 		border-radius: 4px;
 		flex: none;
-		opacity: 0;
 		.tn-ftab:hover &,
-		.tn-ftab.on & {
-			opacity: 1;
+		.tn-ftab.on &,
+		.tn-ftab:focus-within & {
+			display: flex;
 		}
 		.ico {
 			width: 11px;
@@ -1789,6 +1794,10 @@
 			gap: 4px;
 		}
 		.tn-head .tn-st {
+			display: none;
+		}
+		.tn-head:has(> .tn-ftabs) > .tn-pipb,
+		.tn-head:has(> .tn-ftabs) > .tn-zoomb {
 			display: none;
 		}
 	}

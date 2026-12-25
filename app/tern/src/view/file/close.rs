@@ -315,7 +315,7 @@ pub(super) fn save_then(app: &mut Tern, block: u64, leave: Leave) {
 		if let Some(d) = app.files.doc_mut(doc) {
 			d.saving = Some(now);
 			d.savers.push_back(None);
-			d.leaving.push((block, leave));
+			d.leaving.push((block, leave.clone()));
 		}
 	}
 }
@@ -433,16 +433,14 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			}
 			app.session.close_pane(block);
 		},
-		(Ask::CloseTab { block, index }, DialogResult::Message { button: 0, .. }) => {
-			save_then_tab(app, block, index);
+		(Ask::CloseTab { block, file }, DialogResult::Message { button: 0, .. }) => {
+			save_then_tab(app, block, file);
 		},
-		(Ask::CloseTab { block, index }, DialogResult::Message { button: 1, .. }) => {
-			if let Some(file) = tab_file(app, block, index)
-				&& let Some(doc) = app.files.doc_of(&file).map(|d| d.id)
-			{
+		(Ask::CloseTab { block, file }, DialogResult::Message { button: 1, .. }) => {
+			if let Some(doc) = app.files.doc_of(&file).map(|d| d.id) {
 				app.files.client.revert(doc);
 			}
-			finish_close_tab(app, block, index);
+			finish_close_file(app, block, &file);
 		},
 		// Save, then the table once it is written.
 		(Ask::Table(block), DialogResult::Message { button: 0, .. }) => {
@@ -474,31 +472,28 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 	app.render();
 }
 
-/// The file tab `index` of block `block`.
-fn tab_file(app: &Tern, block: u64, index: usize) -> Option<FileRef> {
+/// The strip index of `file` in block `block`.
+fn tab_index(app: &Tern, block: u64, file: &FileRef) -> Option<usize> {
 	app.session
 		.pane(block)
 		.and_then(Pane::file)
-		.and_then(|b| b.file_at(index).cloned())
+		.and_then(|b| b.tab_of(file))
 }
 
-/// Whether closing tab `index` of block `block` loses unsaved text.
-fn tab_loses_text(app: &Tern, block: u64, index: usize) -> bool {
-	let Some(file) = tab_file(app, block, index) else {
-		return false;
-	};
+/// Whether closing `file` in block `block` loses unsaved text.
+fn tab_loses_text(app: &Tern, block: u64, file: &FileRef) -> bool {
 	let dirty = app
 		.session
 		.pane(block)
 		.and_then(Pane::file)
 		.is_some_and(|b| {
-			if index == b.tab as usize {
+			if &b.file == file {
 				b.dirty
 			} else {
-				b.held.iter().any(|h| h.file == file && h.dirty)
+				b.held.iter().any(|h| &h.file == file && h.dirty)
 			}
 		});
-	dirty && app.session.blocks_showing(&file) == [block]
+	dirty && app.session.blocks_showing(file) == [block]
 }
 
 /// Closes one file tab, asking first when it holds unsaved text no other
@@ -512,11 +507,19 @@ pub fn close_file_tab(app: &mut Tern, block: u64, index: usize) -> bool {
 	if count <= 1 {
 		return close_pane(app, block);
 	}
-	if !tab_loses_text(app, block, index) {
-		finish_close_tab(app, block, index);
+	let Some(file) = app
+		.session
+		.pane(block)
+		.and_then(Pane::file)
+		.and_then(|b| b.file_at(index).cloned())
+	else {
+		return false;
+	};
+	if !tab_loses_text(app, block, &file) {
+		finish_close_file(app, block, &file);
 		return true;
 	}
-	let name = tab_file(app, block, index).map_or_default(|f| f.name().to_owned());
+	let name = file.name().to_owned();
 	let message = MessageBox {
 		kind:     MessageKind::Warning,
 		title:    Some(stencil_i18n::tr!("files_carly.file_close.close").into_owned()),
@@ -537,12 +540,15 @@ pub fn close_file_tab(app: &mut Tern, block: u64, index: usize) -> bool {
 		cancel:   Some(2),
 		checkbox: None,
 	};
-	ask_message(app, message, Ask::CloseTab { block, index });
+	ask_message(app, message, Ask::CloseTab { block, file });
 	false
 }
 
-/// Closes tab `index` now.
-pub(super) fn finish_close_tab(app: &mut Tern, block: u64, index: usize) {
+/// Closes the tab showing `file` in block `block`, if that tab is still there.
+pub(super) fn finish_close_file(app: &mut Tern, block: u64, file: &FileRef) {
+	let Some(index) = tab_index(app, block, file) else {
+		return;
+	};
 	let active = app
 		.session
 		.pane(block)
@@ -555,13 +561,10 @@ pub(super) fn finish_close_tab(app: &mut Tern, block: u64, index: usize) {
 	app.render();
 }
 
-/// Saves tab `index`, then closes it once the write finishes.
-fn save_then_tab(app: &mut Tern, block: u64, index: usize) {
-	let Some(file) = tab_file(app, block, index) else {
-		return;
-	};
+/// Saves `file`, then closes its tab once the write finishes.
+fn save_then_tab(app: &mut Tern, block: u64, file: FileRef) {
 	let Some(doc) = app.files.doc_of(&file).map(|d| d.id) else {
-		finish_close_tab(app, block, index);
+		finish_close_file(app, block, &file);
 		return;
 	};
 	app.files.client.save(doc, None, None);
@@ -569,6 +572,6 @@ fn save_then_tab(app: &mut Tern, block: u64, index: usize) {
 	if let Some(d) = app.files.doc_mut(doc) {
 		d.saving = Some(now);
 		d.savers.push_back(None);
-		d.leaving.push((block, Leave::CloseTab(index)));
+		d.leaving.push((block, Leave::CloseTab(file)));
 	}
 }

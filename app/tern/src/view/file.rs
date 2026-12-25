@@ -830,8 +830,8 @@ enum Ask {
 	SaveAs(u64),
 	/// Save, don't save or cancel closing dirty block `id`.
 	Close(u64),
-	/// Save, don't save or cancel closing one file tab of block `block`.
-	CloseTab { block: u64, index: usize },
+	/// Save, don't save or cancel closing `file` in block `block`.
+	CloseTab { block: u64, file: FileRef },
 	/// Save, don't save or cancel closing tab or session `target`, whose
 	/// `blocks` hold unsaved text the close would lose ([`guard_close`]).
 	CloseAll { blocks: Vec<u64>, target: guard::Target },
@@ -858,12 +858,12 @@ impl Ask {
 
 /// How a block leaves once its text is written (Save in a question about
 /// it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Leave {
 	/// It closes.
 	Close,
-	/// File tab `index` of the block closes.
-	CloseTab(usize),
+	/// The block's tab for this file closes.
+	CloseTab(FileRef),
 	/// Its file's table takes its place ([`show_table`]).
 	Table,
 	/// Its file is staged as resolved and the page goes

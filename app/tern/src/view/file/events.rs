@@ -418,7 +418,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 							app.session.close_pane(id);
 						}
 					},
-					Leave::CloseTab(index) => finish_close_tab(app, id, index),
+					Leave::CloseTab(file) => finish_close_file(app, id, &file),
 					Leave::Table => swap_to_table(app, id),
 					Leave::Stage => disk::staged(app, id),
 				}

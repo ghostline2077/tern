@@ -2926,7 +2926,8 @@ fn sync(app: &mut Tern, change: Change) {
 		watch_chat_startup(ui, stage.root, pane);
 		// A card on a plane always wears its header, its handle; the
 		// Workplane under them wears none, its tab names it.
-		let headed = lying.is_some() || (!floating && worn.headed && !pane.is_workplane());
+		let tabs = pane.file().is_some_and(|b| b.tab_count() > 1);
+		let headed = lying.is_some() || (!floating && (worn.headed || tabs) && !pane.is_workplane());
 		ui.toggle_class(view.root, "headed", standing || headed);
 		if let Some((handle, run_code, tags, checkout)) = grid {
 			let label = pane.label();
@@ -4360,9 +4361,11 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 				}
 			</span>
 			if many {
-				<div class="tn-ftabs">
+				<div class="tn-ftabs" role="tablist">
 					for tab in tabs, key = tab.index {
 						<div class="tn-ftab" class:on={tab.active} class:preview={tab.preview}
+							role="tab" aria-selected={if tab.active { "true" } else { "false" }}
+							tabindex={if tab.active { "0" } else { "-1" }}
 							on:pointerdown={|_, ev| ev.stop()}
 							on:click={HeaderAction::SelectTab(tab.index)}>
 							<span class="tn-ftab-name">{tab.title.as_str()}</span>
@@ -4370,7 +4373,8 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 								<span class="tn-dirty" role="img"
 									aria-label={tr!("stage.stage.edited")}/>
 							}
-							<button class="icon-btn tn-ftab-x" aria-label={tr!("stage.stage.close_block")}
+							<button class="icon-btn tn-ftab-x"
+								aria-label={tr!("stage.stage.close_file_tab", name = tab.title.as_str())}
 								on:pointerdown={|_, ev| ev.stop()}
 								on:click={HeaderAction::CloseTab(tab.index)}><i:x/></button>
 						</div>

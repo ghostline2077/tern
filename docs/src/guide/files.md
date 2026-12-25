@@ -27,7 +27,6 @@ Settings › General › Files also sets:
   `node_modules`.
 - **Compact folders**: a folder holding only one folder shows as one row.
 - **Reveal the active file**: the tree follows the file block you work in.
-- **File tabs in a split**: ordinary opens add a tab in the last focused file split instead of replacing the file or splitting again. Settings › Files & Editor has the same switch.
 
 **Sort By** in the pane's ⋯ menu orders each folder by Name, Date
 Modified, Date Created or Manual, Ascending or Descending; folders always
