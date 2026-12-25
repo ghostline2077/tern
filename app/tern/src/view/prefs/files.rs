@@ -220,6 +220,16 @@ fn opening(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		prefs,
 		model,
 		sec,
+		&stencil_i18n::tr!("prefs.files.file_tabs"),
+		&stencil_i18n::tr!("prefs.files.file_tabs_hint"),
+		|s| s.files.file_tabs,
+		|s, v| s.files.file_tabs = v,
+	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
 		&stencil_i18n::tr!("prefs.pages.move_focus_left_into_files"),
 		&stencil_i18n::tr!("prefs.pages.from_a_block_on_the_left_edge"),
 		|s| s.focus_enters_files,

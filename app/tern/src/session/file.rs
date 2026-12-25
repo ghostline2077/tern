@@ -326,6 +326,47 @@ pub struct FileBlock {
 	pub epoch:      u64,
 	/// A note's title ([`note_title`]; `None`: no words yet).
 	pub title:      Option<String>,
+	/// Other files in this block's tab strip, in strip order with the active
+	/// file removed.
+	pub held:       Vec<HeldFile>,
+	/// Index of the active file in the full strip (held with the active file
+	/// inserted).
+	pub tab:        u16,
+}
+
+/// A file this block holds but is not showing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldFile {
+	/// The file.
+	pub file:       FileRef,
+	/// What it is.
+	pub kind:       Kind,
+	/// How it is shown.
+	pub mode:       Mode,
+	/// The text differs from the file on disk.
+	pub dirty:      bool,
+	/// A preview tab.
+	pub preview:    bool,
+	/// Its unsaved text was restored after a quit (hot exit).
+	pub restored:   bool,
+	/// Where the view stood.
+	pub view:       ViewState,
+	/// [`Self::view`] is a place to go back to.
+	pub saved_view: bool,
+	/// A caret target the view applies once.
+	pub goto:       Option<(u32, u32)>,
+	/// A 3D scene's viewpoint, by name.
+	pub viewpoint:  Option<String>,
+	/// A Markdown heading the view scrolls to once.
+	pub heading:    Option<String>,
+	/// A note's title.
+	pub title:      Option<String>,
+	/// Bumped whenever this slot starts showing another file.
+	pub epoch:      u64,
+	/// Files it showed before, oldest first.
+	pub back:       Vec<FileRef>,
+	/// Files it went back from, nearest first.
+	pub forward:    Vec<FileRef>,
 }
 
 /// Where a file block's view starts once its text is in
@@ -386,6 +427,20 @@ pub struct SavedFile {
 	/// publish one.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub goto:    Option<(u32, u32)>,
+	/// Other files in this block's tab strip, in strip order with the active
+	/// file removed (`None` or empty: one file, as older structures).
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub held:    Vec<Self>,
+	/// Index of the active file in the full strip (`0`: the first, or a
+	/// one-file block).
+	#[serde(default, skip_serializing_if = "is_tab_zero")]
+	pub tab:     u16,
+}
+
+/// Whether `tab` is zero (serde: left out).
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
+const fn is_tab_zero(n: &u16) -> bool {
+	*n == 0
 }
 
 impl FileBlock {
@@ -410,6 +465,8 @@ impl FileBlock {
 			focused_at: 0,
 			epoch: 0,
 			title: None,
+			held: Vec::new(),
+			tab: 0,
 		}
 	}
 
@@ -444,6 +501,8 @@ impl FileBlock {
 			title:   self.title.clone().filter(|_| self.is_note()),
 			dirty:   self.dirty,
 			goto:    None,
+			held:    self.held.iter().map(HeldFile::saved).collect(),
+			tab:     self.tab,
 		}
 	}
 
@@ -452,6 +511,12 @@ impl FileBlock {
 		let file = FileRef { host, path: PathBuf::from(&saved.path) };
 		let mut block = Self::new(file, true);
 		block.apply(saved);
+		block.held = saved
+			.held
+			.iter()
+			.map(|s| HeldFile::restore(host, s))
+			.collect();
+		block.tab = saved.tab.min(block.held.len() as u16);
 		block
 	}
 
@@ -459,21 +524,51 @@ impl FileBlock {
 	/// preview state, or a script's caret target (its own view position
 	/// stays its own).
 	pub fn follow(&mut self, host: HostId, saved: &SavedFile) {
+		let before = self.file.clone();
+		let mut local = self.strip();
+		let mut strip: Vec<HeldFile> = saved
+			.held
+			.iter()
+			.map(|slot| Self::follow_slot(host, slot, &mut local))
+			.collect();
+		let active = Self::follow_slot(host, saved, &mut local);
+		let tab = (saved.tab as usize).min(strip.len());
+		strip.insert(tab, active);
+		self.set_strip(strip, tab);
+		if saved.goto.is_some() {
+			self.goto = saved.goto;
+		}
+		if let Some(mode) = Mode::parse(&saved.mode).filter(|&m| self.allows(m)) {
+			self.mode = mode;
+		}
+		self.preview = saved.preview;
+		if self.is_note() && saved.title.is_some() {
+			self.title.clone_from(&saved.title);
+		}
+		if self.file != before {
+			self.epoch += 1;
+		}
+	}
+
+	/// A tab from another window: this window's copy of that file when it
+	/// already held it, else a restored slot.
+	fn follow_slot(host: HostId, saved: &SavedFile, local: &mut Vec<HeldFile>) -> HeldFile {
 		let file = FileRef { host, path: PathBuf::from(&saved.path) };
-		if file == self.file {
+		if let Some(at) = local.iter().position(|h| h.file == file) {
+			let mut held = local.remove(at);
+			held.preview = saved.preview;
+			if let Some(mode) = Mode::parse(&saved.mode) {
+				held.mode = mode;
+			}
 			if saved.goto.is_some() {
-				self.goto = saved.goto;
+				held.goto = saved.goto;
 			}
-			if let Some(mode) = Mode::parse(&saved.mode).filter(|&m| self.allows(m)) {
-				self.mode = mode;
+			if held.file.is_note() && saved.title.is_some() {
+				held.title.clone_from(&saved.title);
 			}
-			self.preview = saved.preview;
-			if self.is_note() && saved.title.is_some() {
-				self.title.clone_from(&saved.title);
-			}
+			held
 		} else {
-			self.show(file, true);
-			self.apply(saved);
+			HeldFile::restore(host, saved)
 		}
 	}
 
@@ -557,6 +652,358 @@ impl FileBlock {
 		!self.dirty && !self.is_note()
 	}
 
+	/// How many files this block's tab strip holds.
+	pub const fn tab_count(&self) -> usize {
+		self.held.len() + 1
+	}
+
+	/// True if the active file or any held file matches `file`.
+	pub fn holds(&self, file: &FileRef) -> bool {
+		&self.file == file || self.held.iter().any(|h| &h.file == file)
+	}
+
+	/// The strip index of `file`, if this block holds it.
+	pub fn tab_of(&self, file: &FileRef) -> Option<usize> {
+		if &self.file == file {
+			return Some(self.tab as usize);
+		}
+		let mut held = 0;
+		for i in 0..self.tab_count() {
+			if i == self.tab as usize {
+				continue;
+			}
+			if self.held.get(held).is_some_and(|h| &h.file == file) {
+				return Some(i);
+			}
+			held += 1;
+		}
+		None
+	}
+
+	/// The file at strip `index`.
+	pub fn file_at(&self, index: usize) -> Option<&FileRef> {
+		if index == self.tab as usize {
+			return Some(&self.file);
+		}
+		let held = if index < self.tab as usize {
+			index
+		} else {
+			index.checked_sub(1)?
+		};
+		self.held.get(held).map(|h| &h.file)
+	}
+
+	/// What the tab at `index` is called.
+	pub fn tab_name(&self, index: usize) -> Option<String> {
+		if index == self.tab as usize {
+			return Some(self.name().to_owned());
+		}
+		let held = if index < self.tab as usize {
+			index
+		} else {
+			index.checked_sub(1)?
+		};
+		self.held.get(held).map(HeldFile::name)
+	}
+
+	/// Whether the tab at `index` is a preview.
+	pub fn tab_preview(&self, index: usize) -> bool {
+		if index == self.tab as usize {
+			return self.preview;
+		}
+		let held = if index < self.tab as usize {
+			index
+		} else {
+			index.saturating_sub(1)
+		};
+		self.held.get(held).is_some_and(|h| h.preview)
+	}
+
+	/// Whether the tab at `index` has unsaved text.
+	pub fn tab_dirty(&self, index: usize) -> bool {
+		if index == self.tab as usize {
+			return self.dirty;
+		}
+		let held = if index < self.tab as usize {
+			index
+		} else {
+			index.saturating_sub(1)
+		};
+		self.held.get(held).is_some_and(|h| h.dirty)
+	}
+
+	/// Every file this block holds, active first.
+	pub fn files(&self) -> impl Iterator<Item = &FileRef> {
+		std::iter::once(&self.file).chain(self.held.iter().map(|h| &h.file))
+	}
+
+	/// Whether any held or active file is dirty.
+	pub fn any_dirty(&self) -> bool {
+		self.dirty || self.held.iter().any(|h| h.dirty)
+	}
+
+	/// Parks the active file as a [`HeldFile`].
+	fn park(&self) -> HeldFile {
+		HeldFile {
+			file:       self.file.clone(),
+			kind:       self.kind,
+			mode:       self.mode,
+			dirty:      self.dirty,
+			preview:    self.preview,
+			restored:   self.restored,
+			view:       self.view,
+			saved_view: self.saved_view,
+			goto:       self.goto,
+			viewpoint:  self.viewpoint.clone(),
+			heading:    self.heading.clone(),
+			title:      self.title.clone(),
+			epoch:      self.epoch,
+			back:       self.back.clone(),
+			forward:    self.forward.clone(),
+		}
+	}
+
+	/// Shows `held` as the active file.
+	fn unpark(&mut self, held: HeldFile) {
+		self.file = held.file;
+		self.kind = held.kind;
+		self.mode = held.mode;
+		self.dirty = held.dirty;
+		self.preview = held.preview;
+		self.restored = held.restored;
+		self.view = held.view;
+		self.saved_view = held.saved_view;
+		self.goto = held.goto;
+		self.viewpoint = held.viewpoint;
+		self.heading = held.heading;
+		self.title = held.title;
+		self.epoch = held.epoch;
+		self.back = held.back;
+		self.forward = held.forward;
+	}
+
+	/// The full strip, active file inserted at [`Self::tab`].
+	fn strip(&self) -> Vec<HeldFile> {
+		let mut strip = self.held.clone();
+		let at = (self.tab as usize).min(strip.len());
+		strip.insert(at, self.park());
+		strip
+	}
+
+	/// Rebuilds held and the active file from `strip` with `tab` shown.
+	fn set_strip(&mut self, mut strip: Vec<HeldFile>, tab: usize) {
+		if strip.is_empty() {
+			return;
+		}
+		let tab = tab.min(strip.len() - 1);
+		let active = strip.remove(tab);
+		self.unpark(active);
+		self.held = strip;
+		self.tab = tab as u16;
+	}
+
+	/// Swaps the active fields with the file at strip `index`. The caller
+	/// bumps [`Self::epoch`] if the visible file changed.
+	pub fn select_tab(&mut self, index: usize) -> bool {
+		if index >= self.tab_count() || index == self.tab as usize {
+			return false;
+		}
+		let strip = self.strip();
+		self.set_strip(strip, index);
+		true
+	}
+
+	/// Adds `file` as a new tab and makes it active, parking the previous
+	/// active file.
+	pub fn push_tab(&mut self, file: FileRef, rendered: bool, preview: bool) {
+		let mut strip = self.strip();
+		let (kind, mode) = kind_of(&file, rendered);
+		strip.push(HeldFile {
+			file,
+			kind,
+			mode,
+			dirty: false,
+			preview,
+			restored: false,
+			view: ViewState::default(),
+			saved_view: false,
+			goto: None,
+			viewpoint: None,
+			heading: None,
+			title: None,
+			epoch: 0,
+			back: Vec::new(),
+			forward: Vec::new(),
+		});
+		let tab = strip.len() - 1;
+		self.set_strip(strip, tab);
+	}
+
+	/// Closes the tab at `index` when more than one remains. Returns the
+	/// closed file.
+	pub fn close_tab(&mut self, index: usize) -> Option<HeldFile> {
+		if self.held.is_empty() || index >= self.tab_count() {
+			return None;
+		}
+		let mut strip = self.strip();
+		let closed = strip.remove(index);
+		let tab = self.tab as usize;
+		let next = match index.cmp(&tab) {
+			std::cmp::Ordering::Equal if index < strip.len() => index,
+			std::cmp::Ordering::Equal => index.saturating_sub(1),
+			std::cmp::Ordering::Less => tab - 1,
+			std::cmp::Ordering::Greater => tab,
+		};
+		self.set_strip(strip, next);
+		Some(closed)
+	}
+
+	/// Replaces the preview tab with `file`, or adds a preview tab.
+	pub fn preview_tab(&mut self, file: FileRef, rendered: bool) {
+		if let Some(index) = self.preview_index() {
+			if index == self.tab as usize {
+				if self.file != file {
+					self.show(file, rendered);
+				}
+				self.preview = true;
+			} else {
+				let held_i = if index < self.tab as usize {
+					index
+				} else {
+					index - 1
+				};
+				if let Some(held) = self.held.get_mut(held_i) {
+					let (kind, mode) = kind_of(&file, rendered);
+					held.file = file;
+					held.kind = kind;
+					held.mode = mode;
+					held.dirty = false;
+					held.preview = true;
+					held.restored = false;
+					held.view = ViewState::default();
+					held.saved_view = false;
+					held.goto = None;
+					held.viewpoint = None;
+					held.heading = None;
+					held.title = None;
+					held.epoch = held.epoch.wrapping_add(1);
+					held.back.clear();
+					held.forward.clear();
+				}
+				self.select_tab(index);
+			}
+		} else {
+			self.push_tab(file, rendered, true);
+		}
+	}
+
+	/// The strip index of the preview tab, if any.
+	pub fn preview_index(&self) -> Option<usize> {
+		(0..self.tab_count()).find(|&i| self.tab_preview(i))
+	}
+
+	/// Marks `file` dirty or clean on this block, active or held.
+	pub fn set_dirty_of(&mut self, file: &FileRef, dirty: bool) {
+		if &self.file == file {
+			if self.dirty == dirty && !(dirty && self.preview) {
+				return;
+			}
+			self.dirty = dirty;
+			if dirty {
+				self.preview = false;
+			}
+			return;
+		}
+		if let Some(held) = self.held.iter_mut().find(|h| &h.file == file)
+			&& (held.dirty != dirty || (dirty && held.preview))
+		{
+			held.dirty = dirty;
+			if dirty {
+				held.preview = false;
+			}
+		}
+	}
+}
+
+impl HeldFile {
+	/// What this tab is called.
+	pub fn name(&self) -> String {
+		if self.file.is_note() {
+			self
+				.title
+				.clone()
+				.unwrap_or_else(|| UNTITLED_NOTE.to_owned())
+		} else {
+			self.file.name().to_owned()
+		}
+	}
+
+	/// What the published structure keeps of it.
+	pub fn saved(&self) -> SavedFile {
+		SavedFile {
+			path:    self.file.path.to_string_lossy().into_owned(),
+			mode:    self.mode.name().to_owned(),
+			line:    self.view.line,
+			col:     self.view.col,
+			top:     self.view.top,
+			top_col: self.view.top_col,
+			dy:      self.view.dy,
+			sel:     self.view.sel.map(|(l, c)| [l, c]),
+			zoom:    self.view.zoom,
+			preview: self.preview,
+			title:   self.title.clone().filter(|_| self.file.is_note()),
+			dirty:   self.dirty,
+			goto:    None,
+			held:    Vec::new(),
+			tab:     0,
+		}
+	}
+
+	/// The held file a published structure describes, on host `host`.
+	pub fn restore(host: HostId, saved: &SavedFile) -> Self {
+		let file = FileRef { host, path: PathBuf::from(&saved.path) };
+		let (kind, mode) = kind_of(&file, true);
+		let mut held = Self {
+			file,
+			kind,
+			mode,
+			dirty: saved.dirty,
+			preview: saved.preview,
+			restored: false,
+			view: ViewState::default(),
+			saved_view: false,
+			goto: None,
+			viewpoint: None,
+			heading: None,
+			title: None,
+			epoch: 0,
+			back: Vec::new(),
+			forward: Vec::new(),
+		};
+		if saved.goto.is_some() {
+			held.goto = saved.goto;
+		}
+		if held.file.is_note() && saved.title.is_some() {
+			held.title.clone_from(&saved.title);
+		}
+		if let Some(mode) = Mode::parse(&saved.mode) {
+			held.mode = mode;
+		}
+		held.view = ViewState {
+			line:    saved.line,
+			col:     saved.col,
+			sel:     saved.sel.map(|[l, c]| (l, c)),
+			top:     saved.top,
+			top_col: saved.top_col,
+			dy:      saved.dy,
+			zoom:    saved.zoom,
+		};
+		held.saved_view = true;
+		held
+	}
+}
+
+impl FileBlock {
 	/// What its file is to the eye: a note, or the file's type from its
 	/// settled kind and its name (tabs, rows and headers show its icon).
 	pub fn glyph(&self) -> FileGlyph {
@@ -880,7 +1327,9 @@ impl Session {
 			},
 			Where::Default | Where::Preview => {
 				let preview = open.how == Where::Preview;
-				if let Some(id) = self
+				if self.settings.files.file_tabs {
+					self.open_file_tabs(file, preview, rendered)
+				} else if let Some(id) = self
 					.tab_blocks()
 					.into_iter()
 					.find(|&id| self.shows(id, file))
@@ -986,6 +1435,137 @@ impl Session {
 		Some(opened)
 	}
 
+	/// Default / Preview when Settings › Files & Editor › File tabs in a
+	/// split is on: keep the current tab's file block and switch files there.
+	fn open_file_tabs(&mut self, file: &FileRef, preview: bool, rendered: bool) -> Opened {
+		if let Some(id) = self
+			.tab_blocks()
+			.into_iter()
+			.find(|&id| self.shows(id, file))
+		{
+			let fresh = self.select_held(id, file);
+			if !preview {
+				self.focus(id);
+			}
+			return Opened { id, fresh };
+		}
+		if let Some(id) = self.active_file_block() {
+			if preview {
+				self.preview_on_block(id, file.clone(), rendered);
+			} else {
+				self.push_file_tab(id, file.clone(), rendered, false);
+				self.focus(id);
+			}
+			return Opened { id, fresh: true };
+		}
+		// No file block in this tab: today's placement.
+		if let Some(id) = (!preview)
+			.then(|| {
+				self
+					.file_block_ids()
+					.into_iter()
+					.find(|&id| self.shows(id, file))
+			})
+			.flatten()
+		{
+			self.focus(id);
+			Opened { id, fresh: false }
+		} else if let Some(id) = self.reusable(preview) {
+			self.retarget(id, file.clone(), rendered);
+			if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut) {
+				block.preview = preview || block.preview;
+			}
+			if !preview {
+				self.focus(id);
+			}
+			Opened { id, fresh: true }
+		} else {
+			let id = self.add_file_block(file.clone(), rendered, preview);
+			let focus = self.focus_id();
+			self.open_beside(focus, id);
+			if preview && let (Some(back), Some(tab)) = (focus, self.tab_mut()) {
+				tab.focus = back;
+			}
+			Opened { id, fresh: true }
+		}
+	}
+
+	/// Selects `file` in block `id` when the block holds it.
+	fn select_held(&mut self, id: u64, file: &FileRef) -> bool {
+		let Some(index) = self
+			.pane(id)
+			.and_then(Pane::file)
+			.and_then(|b| b.tab_of(file))
+		else {
+			return false;
+		};
+		self.select_file_tab(id, index)
+	}
+
+	/// Shows tab `index` of file block `id`. True when the visible file
+	/// changed.
+	pub fn select_file_tab(&mut self, id: u64, index: usize) -> bool {
+		let Some(block) = self.pane_mut(id).and_then(Pane::file_mut) else {
+			return false;
+		};
+		if !block.select_tab(index) {
+			return false;
+		}
+		block.epoch += 1;
+		if let Some(pane) = self.pane_mut(id)
+			&& let Some(block) = pane.file()
+		{
+			pane.dir.path = block.file.dir();
+		}
+		self.touch();
+		true
+	}
+
+	/// Parks the active file of block `id` and shows `file` as a new tab.
+	fn push_file_tab(&mut self, id: u64, file: FileRef, rendered: bool, preview: bool) {
+		if let Some(pane) = self.pane_mut(id) {
+			pane.dir.path = file.dir();
+			if let Body::File(block) = &mut pane.body {
+				block.push_tab(file, rendered, preview);
+				block.epoch += 1;
+			}
+		}
+	}
+
+	/// Preview open on `id`: select the file if held, else replace the
+	/// preview tab or add one.
+	fn preview_on_block(&mut self, id: u64, file: FileRef, rendered: bool) {
+		if let Some(pane) = self.pane_mut(id) {
+			pane.dir.path = file.dir();
+			if let Body::File(block) = &mut pane.body {
+				block.preview_tab(file, rendered);
+				block.epoch += 1;
+			}
+		}
+	}
+
+	/// Closes tab `index` of file block `id`. `None` when that was the last
+	/// tab (the caller closes the pane).
+	pub fn close_file_tab(&mut self, id: u64, index: usize) -> Option<HeldFile> {
+		let before = self.pane(id).and_then(Pane::file).map(|b| b.file.clone());
+		let closed = self
+			.pane_mut(id)
+			.and_then(Pane::file_mut)?
+			.close_tab(index)?;
+		if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut)
+			&& before.as_ref() != Some(&block.file)
+		{
+			block.epoch += 1;
+		}
+		if let Some(pane) = self.pane_mut(id)
+			&& let Some(block) = pane.file()
+		{
+			pane.dir.path = block.file.dir();
+		}
+		self.touch();
+		Some(closed)
+	}
+
 	/// The focused, else the most recently focused, file block of the
 	/// active tab: the file the file tree follows.
 	pub fn active_file(&self) -> Option<FileRef> {
@@ -1015,7 +1595,7 @@ impl Session {
 		self
 			.panes
 			.iter()
-			.filter(|p| p.file().is_some_and(|b| &b.file == file))
+			.filter(|p| p.file().is_some_and(|b| b.holds(file)))
 			.map(|p| p.id)
 			.collect()
 	}
@@ -1067,6 +1647,38 @@ impl Session {
 			&& block.preview
 		{
 			block.preview = false;
+			self.touch();
+		}
+	}
+
+	/// Marks `file` dirty or clean on every block that holds it.
+	pub fn set_held_dirty(&mut self, file: &FileRef, dirty: bool) {
+		let mut any = false;
+		for block in self.panes.iter_mut().filter_map(Pane::file_mut) {
+			let before = (
+				block.dirty,
+				block.preview,
+				block
+					.held
+					.iter()
+					.map(|h| (h.dirty, h.preview))
+					.collect::<Vec<_>>(),
+			);
+			block.set_dirty_of(file, dirty);
+			let after = (
+				block.dirty,
+				block.preview,
+				block
+					.held
+					.iter()
+					.map(|h| (h.dirty, h.preview))
+					.collect::<Vec<_>>(),
+			);
+			if before != after {
+				any = true;
+			}
+		}
+		if any {
 			self.touch();
 		}
 	}
@@ -1126,6 +1738,21 @@ impl Session {
 				block.reset(rendered);
 				any = true;
 			}
+			for held in &mut block.held {
+				if &held.file == file {
+					held.kind = kind_of(file, rendered).0;
+					held.mode = kind_of(file, rendered).1;
+					held.dirty = false;
+					held.restored = false;
+					held.view = ViewState::default();
+					held.saved_view = false;
+					held.goto = None;
+					held.viewpoint = None;
+					held.heading = None;
+					held.epoch += 1;
+					any = true;
+				}
+			}
 		}
 		if any {
 			self.touch();
@@ -1181,22 +1808,44 @@ impl Session {
 		let mut moved = Vec::new();
 		for pane in &mut self.panes {
 			let id = pane.id;
-			let Some(block) = pane.file_mut().filter(|b| b.file.host == from.host) else {
+			let Some(block) = pane.file_mut() else {
 				continue;
 			};
-			let path = if block.file.path == from.path {
-				Some(to.path.clone())
-			} else {
-				block
-					.file
-					.path
-					.strip_prefix(&from.path)
-					.ok()
-					.map(|rest| to.path.join(rest))
+			if block.file.host != from.host && !block.held.iter().any(|h| h.file.host == from.host) {
+				continue;
+			}
+			let moved_path = |path: &Path| {
+				if path == from.path {
+					Some(to.path.clone())
+				} else {
+					path
+						.strip_prefix(&from.path)
+						.ok()
+						.map(|rest| to.path.join(rest))
+				}
 			};
-			if let Some(path) = path {
+			let mut any = false;
+			let mut dir = None;
+			if block.file.host == from.host
+				&& let Some(path) = moved_path(&block.file.path)
+			{
 				block.file = FileRef { host: to.host, path };
-				pane.dir.path = block.file.dir();
+				dir = Some(block.file.dir());
+				any = true;
+			}
+			for held in &mut block.held {
+				if held.file.host != from.host {
+					continue;
+				}
+				if let Some(path) = moved_path(&held.file.path) {
+					held.file = FileRef { host: to.host, path };
+					any = true;
+				}
+			}
+			if any {
+				if let Some(path) = dir {
+					pane.dir.path = path;
+				}
 				moved.push(id);
 			}
 		}
@@ -1304,7 +1953,7 @@ impl Session {
 		self
 			.pane(id)
 			.and_then(Pane::file)
-			.is_some_and(|b| &b.file == file)
+			.is_some_and(|b| b.holds(file))
 	}
 
 	/// The active tab's block a new file may take over: its clean preview
@@ -1856,5 +2505,124 @@ mod tests {
 		let next = open(&mut s, "/tmp/start-d.rs", Where::Glimpse);
 		assert_eq!((next.id, next.fresh), (glimpse, true));
 		assert_eq!(start(&s, glimpse), Some(Start::FirstChange));
+	}
+
+	fn tabs_on() -> Session {
+		let mut s = session();
+		s.settings.files.file_tabs = true;
+		s
+	}
+
+	fn held_paths(s: &Session, id: u64) -> Vec<std::path::PathBuf> {
+		s.pane(id).and_then(Pane::file).map_or_default(|b| {
+			(0..b.tab_count())
+				.filter_map(|i| b.file_at(i).map(|f| f.path.clone()))
+				.collect()
+		})
+	}
+
+	#[test]
+	fn file_tabs_keep_one_pane_and_selecting_the_first_restores_it() {
+		let mut s = tabs_on();
+		let shell = s.focus_id().expect("a shell pane");
+		let a = open(&mut s, "/tmp/tab-a.rs", Where::Default);
+		let b = open(&mut s, "/tmp/tab-b.rs", Where::Default);
+		assert_eq!(b.id, a.id);
+		assert_eq!(s.tab().expect("tab").root.leaves(), [shell, a.id]);
+		assert_eq!(held_paths(&s, a.id), [
+			std::path::PathBuf::from("/tmp/tab-a.rs"),
+			std::path::PathBuf::from("/tmp/tab-b.rs")
+		]);
+		assert_eq!(s.active_file(), Some(FileRef::local("/tmp/tab-b.rs")));
+		assert!(s.select_file_tab(a.id, 0));
+		assert_eq!(s.active_file(), Some(FileRef::local("/tmp/tab-a.rs")));
+		assert_eq!(held_paths(&s, a.id), [
+			std::path::PathBuf::from("/tmp/tab-a.rs"),
+			std::path::PathBuf::from("/tmp/tab-b.rs")
+		]);
+	}
+
+	#[test]
+	fn reopening_a_file_already_in_the_strip_selects_it() {
+		let mut s = tabs_on();
+		let a = open(&mut s, "/tmp/tab-a.rs", Where::Default);
+		open(&mut s, "/tmp/tab-b.rs", Where::Default);
+		let again = open(&mut s, "/tmp/tab-a.rs", Where::Default);
+		assert_eq!(again, Opened { id: a.id, fresh: true });
+		assert_eq!(s.active_file(), Some(FileRef::local("/tmp/tab-a.rs")));
+		assert_eq!(held_paths(&s, a.id).len(), 2);
+	}
+
+	#[test]
+	fn preview_replaces_only_the_preview_tab() {
+		let mut s = tabs_on();
+		let pinned = open(&mut s, "/tmp/pinned.rs", Where::Default);
+		let p = open(&mut s, "/tmp/p1.rs", Where::Preview);
+		assert_eq!(p.id, pinned.id);
+		assert!(s.pane(p.id).and_then(Pane::file).is_some_and(|b| b.preview));
+		assert_eq!(held_paths(&s, p.id).len(), 2);
+		let q = open(&mut s, "/tmp/p2.rs", Where::Preview);
+		assert_eq!(q.id, p.id);
+		assert_eq!(s.active_file(), Some(FileRef::local("/tmp/p2.rs")));
+		assert_eq!(held_paths(&s, p.id), [
+			std::path::PathBuf::from("/tmp/pinned.rs"),
+			std::path::PathBuf::from("/tmp/p2.rs")
+		]);
+		assert!(
+			s.pane(p.id)
+				.and_then(Pane::file)
+				.is_some_and(|b| b.holds(&FileRef::local("/tmp/pinned.rs")))
+		);
+	}
+
+	#[test]
+	fn beside_still_creates_a_new_pane_when_file_tabs_are_on() {
+		let mut s = tabs_on();
+		let shell = s.focus_id().expect("a shell pane");
+		let a = open(&mut s, "/tmp/tab-a.rs", Where::Default);
+		let b = open(&mut s, "/tmp/tab-b.rs", Where::Beside);
+		assert_ne!(b.id, a.id);
+		assert_eq!(s.tab().expect("tab").root.leaves(), [shell, a.id, b.id]);
+	}
+
+	#[test]
+	fn a_file_open_in_another_tern_tab_opens_in_the_current_file_block() {
+		let mut s = tabs_on();
+		let a = open(&mut s, "/tmp/other-tab.rs", Where::Tab);
+		let first = s.nav.active;
+		s.new_tab();
+		let here_tab = s.nav.active;
+		assert_ne!(here_tab, first);
+		let here = open(&mut s, "/tmp/here.rs", Where::Default);
+		let again = open(&mut s, "/tmp/other-tab.rs", Where::Default);
+		assert_eq!(again.id, here.id);
+		assert_eq!(s.nav.active, here_tab);
+		assert_eq!(s.active_file(), Some(FileRef::local("/tmp/other-tab.rs")));
+		assert!(
+			s.pane(here.id)
+				.and_then(Pane::file)
+				.is_some_and(|b| b.holds(&FileRef::local("/tmp/here.rs")))
+		);
+		assert_eq!(s.blocks_showing(&FileRef::local("/tmp/other-tab.rs")).len(), 2);
+		let _ = a;
+	}
+
+	#[test]
+	fn saved_tabs_round_trip() {
+		let mut s = tabs_on();
+		let a = open(&mut s, "/tmp/tab-a.rs", Where::Default);
+		open(&mut s, "/tmp/tab-b.rs", Where::Default);
+		s.set_file_view(a.id, ViewState { line: 4, col: 1, ..ViewState::default() });
+		let block = s.pane(a.id).and_then(Pane::file).expect("block").clone();
+		let json = serde_json::to_string(&block.saved()).expect("serializes");
+		let back: SavedFile = serde_json::from_str(&json).expect("parses");
+		assert_eq!(back.held.len(), 1);
+		assert_eq!(back.tab, 1);
+		let restored = FileBlock::restore(hosts::LOCAL, &back);
+		assert_eq!(restored.file, FileRef::local("/tmp/tab-b.rs"));
+		assert_eq!(restored.held.len(), 1);
+		assert_eq!(restored.held[0].file, FileRef::local("/tmp/tab-a.rs"));
+		assert_eq!(restored.tab, 1);
+		assert_eq!((restored.view.line, restored.view.col), (4, 1));
 	}
 }

@@ -583,14 +583,31 @@ fn unsaved(app: &Tern, host: hosts::HostId, paths: &[PathBuf]) -> Vec<String> {
 		.file_block_ids()
 		.into_iter()
 		.filter_map(|id| app.session.pane(id).and_then(|p| p.file()))
-		.filter(|b| {
-			b.dirty && b.file.host == host && paths.iter().any(|p| b.file.path.starts_with(p))
-		})
-		.map(|b| {
-			b.file
-				.path
-				.file_name()
-				.map_or_default(|n| n.to_string_lossy().into_owned())
+		.flat_map(|b| {
+			let mut names = Vec::new();
+			if b.dirty && b.file.host == host && paths.iter().any(|p| b.file.path.starts_with(p)) {
+				names.push(
+					b.file
+						.path
+						.file_name()
+						.map_or_default(|n| n.to_string_lossy().into_owned()),
+				);
+			}
+			for held in &b.held {
+				if held.dirty
+					&& held.file.host == host
+					&& paths.iter().any(|p| held.file.path.starts_with(p))
+				{
+					names.push(
+						held
+							.file
+							.path
+							.file_name()
+							.map_or_default(|n| n.to_string_lossy().into_owned()),
+					);
+				}
+			}
+			names
 		})
 		.collect()
 }

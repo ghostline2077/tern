@@ -257,6 +257,9 @@ pub(super) fn mark_dirty(app: &mut Tern, doc: u64, dirty: bool) {
 	for id in blocks {
 		app.session.set_file_dirty(id, dirty);
 	}
+	if let Some(file) = app.files.doc(doc).map(|d| d.file.clone()) {
+		app.session.set_held_dirty(&file, dirty);
+	}
 }
 
 /// What block `block`'s view shows about document `doc`, its location's

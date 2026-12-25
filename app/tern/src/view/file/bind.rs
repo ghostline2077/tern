@@ -417,8 +417,29 @@ pub(super) fn bind_blocks(app: &mut Tern) {
 	});
 	files.retain_handles(|b| session.pane(b.block).is_some());
 	files.arrived.retain(|(b, ..)| session.pane(*b).is_some());
+	files.held_docs.clear();
 	for pane in &session.panes {
 		let Some(block) = pane.file() else { continue };
+		for held in &block.held {
+			if !files.is_linked(held.file.host) {
+				continue;
+			}
+			let doc = if let Some(d) = files.doc_of(&held.file) {
+				d.id
+			} else {
+				let doc = files.client.open(&held.file, true);
+				files.push_doc(Doc::new(doc, held.file.clone(), held.kind));
+				doc
+			};
+			files.editorconfigs.entry(doc).or_insert_with(|| {
+				if crate::session::hosts::on_this_machine(held.file.host) && !held.file.is_note() {
+					crate::settings::EditorConfigOverrides::for_path(&held.file.path)
+				} else {
+					None
+				}
+			});
+			files.held_docs.push(doc);
+		}
 		let (id, epoch, file) = (pane.id, block.epoch, &block.file);
 		if files.routes.contains_key(&id)
 			|| files.block(id).is_some_and(|s| s.epoch == epoch)

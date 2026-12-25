@@ -20,7 +20,7 @@ pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Ope
 			.session
 			.panes
 			.iter()
-			.any(|p| p.file().is_some_and(|b| b.file == open.file))
+			.any(|p| p.file().is_some_and(|b| b.holds(&open.file)))
 	{
 		open.how = Where::Default;
 	}
@@ -173,6 +173,9 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 	// Record departure location in global jump history before opening/switching
 	// files.
 	nav::record_current(app);
+	if app.session.settings.files.file_tabs {
+		record(app, None);
+	}
 	let origin = crate::view::profiler::origin(app);
 	let opened = app.session.open_file(&open)?;
 	if !open.file.is_note() && (opened.fresh || app.files.routes.contains_key(&opened.id)) {
@@ -385,6 +388,9 @@ fn bind_target(app: &mut Tern, id: u64, file: FileRef, route: Route, head: Optio
 
 /// Opens a file's source directly, bypassing specialized viewers.
 pub(in crate::view) fn open_source(app: &mut Tern, open: Open) -> Option<u64> {
+	if app.session.settings.files.file_tabs {
+		record(app, None);
+	}
 	let opened = app.session.open_file(&open)?;
 	app.files.routes.remove(&opened.id);
 	bind::choose_mode(app, opened.id, false);

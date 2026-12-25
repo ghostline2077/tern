@@ -1846,6 +1846,8 @@ impl Script {
 				title: None,
 				dirty: false,
 				goto,
+				held: Vec::new(),
+				tab: 0,
 			};
 			let cwd = path
 				.parent()

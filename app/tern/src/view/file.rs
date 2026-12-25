@@ -208,7 +208,7 @@ pub(crate) use bind::shown_kind;
 pub(super) use bind::{sync_preview, text_prefs};
 pub(super) use close::loses_text;
 use close::*;
-pub use close::{close_now, close_pane, guard_close, quit, show_table};
+pub use close::{close_file_tab, close_now, close_pane, guard_close, quit, show_table};
 #[cfg(native)]
 pub(super) use code_host::{peek, selection_changed, stage};
 pub(super) use content::open_text;
@@ -268,6 +268,7 @@ pub(super) use preview::{PreviewData, TEXT_BYTES, preview_file, preview_text};
 pub use quick::quick_look;
 use saves::*;
 pub use saves::{auto_save_pending, save, saving, window_blurred};
+pub(in crate::view) use views::record;
 use views::*;
 pub use views::{record_soon, tick};
 
@@ -391,6 +392,8 @@ pub struct Files {
 	/// A tab or session closing as its blocks' unsaved text is settled
 	/// ([`guard_close`]).
 	settling:             Settling,
+	/// Documents parked file tabs keep open (not the active binding).
+	held_docs:            Vec<u64>,
 	/// Loads stop after each document's first chunk ([`hold_loads`]).
 	hold:                 bool,
 	/// The events held back meanwhile, in order.
@@ -827,6 +830,8 @@ enum Ask {
 	SaveAs(u64),
 	/// Save, don't save or cancel closing dirty block `id`.
 	Close(u64),
+	/// Save, don't save or cancel closing one file tab of block `block`.
+	CloseTab { block: u64, index: usize },
 	/// Save, don't save or cancel closing tab or session `target`, whose
 	/// `blocks` hold unsaved text the close would lose ([`guard_close`]).
 	CloseAll { blocks: Vec<u64>, target: guard::Target },
@@ -841,9 +846,11 @@ impl Ask {
 	/// The blocks asked about.
 	fn blocks(&self) -> &[u64] {
 		match self {
-			Self::SaveAs(id) | Self::Close(id) | Self::Table(id) | Self::Overwrite(id, _) => {
-				std::slice::from_ref(id)
-			},
+			Self::SaveAs(id)
+			| Self::Close(id)
+			| Self::CloseTab { block: id, .. }
+			| Self::Table(id)
+			| Self::Overwrite(id, _) => std::slice::from_ref(id),
 			Self::CloseAll { blocks, .. } => blocks,
 		}
 	}
@@ -855,6 +862,8 @@ impl Ask {
 enum Leave {
 	/// It closes.
 	Close,
+	/// File tab `index` of the block closes.
+	CloseTab(usize),
 	/// Its file's table takes its place ([`show_table`]).
 	Table,
 	/// Its file is staged as resolved and the page goes
@@ -1264,13 +1273,24 @@ impl Files {
 	/// Closes the documents no block shows and no handle binds.
 	fn close_unused(&mut self) {
 		let Self {
-			client, lsp, blocks, handles, docs, doc_index, peeked, blame, editorconfigs, ..
+			client,
+			lsp,
+			blocks,
+			handles,
+			docs,
+			doc_index,
+			peeked,
+			blame,
+			editorconfigs,
+			held_docs,
+			..
 		} = self;
 		let before = docs.len();
 		docs.retain(|d| {
 			let used = blocks.iter().any(|s| s.doc == d.id)
 				|| handles.iter().any(|b| b.doc == Some(d.id))
-				|| *peeked == Some(d.id);
+				|| *peeked == Some(d.id)
+				|| held_docs.contains(&d.id);
 			if !used {
 				client.close(d.id);
 				lsp.forget_doc(d.id);

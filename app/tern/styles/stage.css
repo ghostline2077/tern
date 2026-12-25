@@ -1399,6 +1399,64 @@
 	.tn-title.preview {
 		font-style: italic;
 	}
+	.tn-ftabs {
+		display: flex;
+		align-items: center;
+		align-content: center;
+		gap: 2px;
+		min-width: 0;
+		flex: 1 1 auto;
+		overflow: hidden;
+		font-family: var(--sans);
+	}
+	.tn-ftab {
+		display: flex;
+		align-items: center;
+		align-content: center;
+		gap: 4px;
+		min-width: 0;
+		height: 22px;
+		padding: 0 6px;
+		border-radius: var(--row-r);
+		color: var(--t2);
+		font: 500 13px var(--sans);
+	}
+	.tn-ftab:hover {
+		background: var(--fill-2);
+	}
+	.tn-ftab.on {
+		background: var(--row-cur);
+		color: var(--t1);
+	}
+	.tn-ftab-name {
+		display: block;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		text-box: trim-both cap alphabetic;
+	}
+	.tn-ftab.preview .tn-ftab-name {
+		font-style: italic;
+	}
+	.tn-ftab .tn-dirty {
+		margin: 0;
+	}
+	.tn-ftab-x {
+		width: 16px;
+		height: 16px;
+		border-radius: 4px;
+		flex: none;
+		opacity: 0;
+		.tn-ftab:hover &,
+		.tn-ftab.on & {
+			opacity: 1;
+		}
+		.ico {
+			width: 11px;
+			height: 11px;
+		}
+	}
 	.tn-stage .tn-pane.pip.file .ed-bar {
 		display: none;
 	}
