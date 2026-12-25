@@ -802,6 +802,12 @@ impl FileBlock {
 		self.tab = tab as u16;
 	}
 
+	/// Moves the look generation past `seen`. A parked tab restores its own
+	/// epoch, and that value can equal the epoch the view already bound.
+	fn advance_epoch(&mut self, seen: u64) {
+		self.epoch = seen.wrapping_add(1);
+	}
+
 	/// Swaps the active fields with the file at strip `index`. The caller
 	/// bumps [`Self::epoch`] if the visible file changed.
 	pub fn select_tab(&mut self, index: usize) -> bool {
@@ -1508,10 +1514,11 @@ impl Session {
 		let Some(block) = self.pane_mut(id).and_then(Pane::file_mut) else {
 			return false;
 		};
+		let seen = block.epoch;
 		if !block.select_tab(index) {
 			return false;
 		}
-		block.epoch += 1;
+		block.advance_epoch(seen);
 		if let Some(pane) = self.pane_mut(id)
 			&& let Some(block) = pane.file()
 		{
@@ -1526,8 +1533,9 @@ impl Session {
 		if let Some(pane) = self.pane_mut(id) {
 			pane.dir.path = file.dir();
 			if let Body::File(block) = &mut pane.body {
+				let seen = block.epoch;
 				block.push_tab(file, rendered, preview);
-				block.epoch += 1;
+				block.advance_epoch(seen);
 			}
 		}
 	}
@@ -1538,8 +1546,9 @@ impl Session {
 		if let Some(pane) = self.pane_mut(id) {
 			pane.dir.path = file.dir();
 			if let Body::File(block) = &mut pane.body {
+				let seen = block.epoch;
 				block.preview_tab(file, rendered);
-				block.epoch += 1;
+				block.advance_epoch(seen);
 			}
 		}
 	}
@@ -1547,15 +1556,19 @@ impl Session {
 	/// Closes tab `index` of file block `id`. `None` when that was the last
 	/// tab (the caller closes the pane).
 	pub fn close_file_tab(&mut self, id: u64, index: usize) -> Option<HeldFile> {
-		let before = self.pane(id).and_then(Pane::file).map(|b| b.file.clone());
+		let before = self
+			.pane(id)
+			.and_then(Pane::file)
+			.map(|b| (b.file.clone(), b.epoch));
 		let closed = self
 			.pane_mut(id)
 			.and_then(Pane::file_mut)?
 			.close_tab(index)?;
 		if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut)
-			&& before.as_ref() != Some(&block.file)
+			&& before.as_ref().is_some_and(|(file, _)| file != &block.file)
 		{
-			block.epoch += 1;
+			let seen = before.as_ref().map_or(block.epoch, |(_, epoch)| *epoch);
+			block.advance_epoch(seen);
 		}
 		if let Some(pane) = self.pane_mut(id)
 			&& let Some(block) = pane.file()
@@ -2540,6 +2553,22 @@ mod tests {
 			std::path::PathBuf::from("/tmp/tab-a.rs"),
 			std::path::PathBuf::from("/tmp/tab-b.rs")
 		]);
+	}
+
+	#[test]
+	fn switching_file_tabs_advances_the_epoch_the_view_binds() {
+		let mut s = tabs_on();
+		let a = open(&mut s, "/tmp/tab-a.rs", Where::Default);
+		let first = s.pane(a.id).and_then(Pane::file).expect("block").epoch;
+		open(&mut s, "/tmp/tab-b.rs", Where::Default);
+		let second = s.pane(a.id).and_then(Pane::file).expect("block").epoch;
+		assert!(second > first);
+		assert!(s.select_file_tab(a.id, 0));
+		let back = s.pane(a.id).and_then(Pane::file).expect("block").epoch;
+		assert!(back > second);
+		assert!(s.select_file_tab(a.id, 1));
+		let again = s.pane(a.id).and_then(Pane::file).expect("block").epoch;
+		assert!(again > back);
 	}
 
 	#[test]

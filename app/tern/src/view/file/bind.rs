@@ -441,10 +441,10 @@ pub(super) fn bind_blocks(app: &mut Tern) {
 			files.held_docs.push(doc);
 		}
 		let (id, epoch, file) = (pane.id, block.epoch, &block.file);
-		if files.routes.contains_key(&id)
-			|| files.block(id).is_some_and(|s| s.epoch == epoch)
-			|| !files.is_linked(file.host)
-		{
+		let bound = files
+			.block(id)
+			.is_some_and(|s| s.epoch == epoch && files.doc(s.doc).is_some_and(|d| &d.file == file));
+		if files.routes.contains_key(&id) || bound || !files.is_linked(file.host) {
 			continue;
 		}
 		let doc = if let Some(d) = files.doc_of(file) {
