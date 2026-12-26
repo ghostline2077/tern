@@ -141,7 +141,7 @@ pub fn document_pane(app: &Tern, file: &FileRef) -> Option<u64> {
 	app.session
 		.panes
 		.iter()
-		.find(|p| p.file().is_some_and(|b| b.file == *file))
+		.find(|p| p.file().is_some_and(|b| b.holds(file)))
 		.map(|p| p.id)
 }
 

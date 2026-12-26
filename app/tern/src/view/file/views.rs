@@ -137,7 +137,7 @@ pub fn record_soon(app: &mut Tern) {
 /// into the session ([`crate::session::FileBlock::view`]); whether any
 /// changed. A view is recorded only once it was put back where its block
 /// stood, so a view still loading never overwrites the saved place.
-pub(super) fn record(app: &mut Tern, only: Option<u64>) -> bool {
+pub(in crate::view) fn record(app: &mut Tern, only: Option<u64>) -> bool {
 	let Tern { ui, stage, files, session, .. } = app;
 	let mut changed = false;
 	for shown in files

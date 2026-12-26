@@ -502,6 +502,23 @@ struct FileHead {
 	saving:  bool,
 	/// The file's type icon (the header glyph; follows the shown file).
 	icon:    tern_icons::Icon,
+	/// Tabs when the block holds more than one file.
+	tabs:    Vec<FileTabHead>,
+}
+
+/// One file tab in a file block's header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileTabHead {
+	/// Strip index.
+	index:   u16,
+	/// The file's name.
+	title:   String,
+	/// Unsaved edits.
+	dirty:   bool,
+	/// A preview tab (italic).
+	preview: bool,
+	/// The tab shown.
+	active:  bool,
 }
 
 /// What a remote program pane waits on from its host, shown over its body
@@ -854,6 +871,8 @@ impl BodyView {
 enum HeaderAction {
 	Run(Command),
 	Close,
+	SelectTab(u16),
+	CloseTab(u16),
 }
 
 /// A divider being dragged.
@@ -1551,6 +1570,15 @@ fn mount_pane(app: &mut Tern, id: u64) {
 			},
 			HeaderAction::Close => {
 				super::guard::close(app, super::guard::Target::Pane(id));
+			},
+			HeaderAction::SelectTab(index) => {
+				super::file::record(app, Some(id));
+				app.session.focus(id);
+				app.session.select_file_tab(id, index as usize);
+				app.render();
+			},
+			HeaderAction::CloseTab(index) => {
+				super::file::close_file_tab(app, id, index as usize);
 			},
 		});
 		true
@@ -2898,7 +2926,8 @@ fn sync(app: &mut Tern, change: Change) {
 		watch_chat_startup(ui, stage.root, pane);
 		// A card on a plane always wears its header, its handle; the
 		// Workplane under them wears none, its tab names it.
-		let headed = lying.is_some() || (!floating && worn.headed && !pane.is_workplane());
+		let tabs = pane.file().is_some_and(|b| b.tab_count() > 1);
+		let headed = lying.is_some() || (!floating && (worn.headed || tabs) && !pane.is_workplane());
 		ui.toggle_class(view.root, "headed", standing || headed);
 		if let Some((handle, run_code, tags, checkout)) = grid {
 			let label = pane.label();
@@ -4146,6 +4175,19 @@ fn sync_head(
 		preview: b.preview,
 		saving,
 		icon: b.glyph().icon(),
+		tabs: if b.tab_count() > 1 {
+			(0..b.tab_count())
+				.map(|i| FileTabHead {
+					index:   i as u16,
+					title:   b.tab_name(i).unwrap_or_default(),
+					dirty:   b.tab_dirty(i),
+					preview: b.tab_preview(i),
+					active:  i == b.tab as usize,
+				})
+				.collect()
+		} else {
+			Vec::new()
+		},
 	});
 	// The process table and Carly have no directory to name; a file block's
 	// toolbar names its location, a git block's its branch, a SQLite block's
@@ -4283,7 +4325,12 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 	let restore = head.float.unwrap_or(head.zoomed);
 	let floating = head.float.is_some();
 	let preview = head.file.as_ref().is_some_and(|f| f.preview);
-	let dot = head.file.as_ref().filter(|f| f.dirty || f.saving);
+	let tabs = head.file.as_ref().map_or(&[][..], |f| f.tabs.as_slice());
+	let many = tabs.len() > 1;
+	let dot = head
+		.file
+		.as_ref()
+		.filter(|f| !many && (f.dirty || f.saving));
 	let mut glyph = NodeId::default();
 	let mut cwd = NodeId::default();
 	let mut git = NodeId::default();
@@ -4313,17 +4360,39 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 					HStatus::None => {},
 				}
 			</span>
-			<span class="tn-title" class:preview={preview}>
-				{head.title.as_str()}
-				if let Some(f) = dot {
-					<span class="tn-dirty" class:saving={f.saving} role="img"
-						aria-label={if f.saving { tr!("stage.stage.saving") } else { tr!("stage.stage.edited") }}
-						title={if f.saving { tr!("stage.stage.saving_progress") } else { tr!(
-							"stage.stage.unsaved_changes",
-							shortcut = super::keymap::shown_label(&super::keymap::Action::Run(Command::Save))
-						).into() }}/>
-				}
-			</span>
+			if many {
+				<div class="tn-ftabs" role="tablist">
+					for tab in tabs, key = tab.index {
+						<div class="tn-ftab" class:on={tab.active} class:preview={tab.preview}
+							role="tab" aria-selected={if tab.active { "true" } else { "false" }}
+							tabindex={if tab.active { "0" } else { "-1" }}
+							on:pointerdown={|_, ev| ev.stop()}
+							on:click={HeaderAction::SelectTab(tab.index)}>
+							<span class="tn-ftab-name">{tab.title.as_str()}</span>
+							if tab.dirty {
+								<span class="tn-dirty" role="img"
+									aria-label={tr!("stage.stage.edited")}/>
+							}
+							<button class="icon-btn tn-ftab-x"
+								aria-label={tr!("stage.stage.close_file_tab", name = tab.title.as_str())}
+								on:pointerdown={|_, ev| ev.stop()}
+								on:click={HeaderAction::CloseTab(tab.index)}><i:x/></button>
+						</div>
+					}
+				</div>
+			} else {
+				<span class="tn-title" class:preview={preview}>
+					{head.title.as_str()}
+					if let Some(f) = dot {
+						<span class="tn-dirty" class:saving={f.saving} role="img"
+							aria-label={if f.saving { tr!("stage.stage.saving") } else { tr!("stage.stage.edited") }}
+							title={if f.saving { tr!("stage.stage.saving_progress") } else { tr!(
+								"stage.stage.unsaved_changes",
+								shortcut = super::keymap::shown_label(&super::keymap::Action::Run(Command::Save))
+							).into() }}/>
+					}
+				</span>
+			}
 			<span ref={&mut cwd} class="tn-cwd" title={head.path}/>
 			<span ref={&mut git} class="tn-git" class:sep={!said}/>
 			<span class="tn-sp"/>

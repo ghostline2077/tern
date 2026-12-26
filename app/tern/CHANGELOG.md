@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **File tabs in a split**: Settings › Files & Editor can keep one file split and switch files in its header, so a chat can stay beside several files
+
 ## 1.0.4
 
 ### Added

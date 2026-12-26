@@ -35,7 +35,24 @@ pub fn close_pane(app: &mut Tern, id: u64) -> bool {
 		.session
 		.pane(id)
 		.and_then(Pane::file)
-		.map_or_default(|b| b.file.name().to_owned());
+		.map_or_default(|b| {
+			let dirty: Vec<&str> = b
+				.files()
+				.filter(|f| {
+					if *f == &b.file {
+						b.dirty
+					} else {
+						b.held.iter().any(|h| &h.file == *f && h.dirty)
+					}
+				})
+				.map(FileRef::name)
+				.collect();
+			match dirty.as_slice() {
+				[name] => (*name).to_owned(),
+				[] => b.file.name().to_owned(),
+				many => many.join(", "),
+			}
+		});
 	let message = MessageBox {
 		kind:     MessageKind::Warning,
 		title:    Some(stencil_i18n::tr!("files_carly.file_close.close").into_owned()),
@@ -97,25 +114,35 @@ pub(super) fn losing_text(app: &Tern, closing: &[u64]) -> Vec<u64> {
 	let mut docs = Vec::new();
 	let mut losing = Vec::new();
 	for &id in closing {
-		if !app
-			.session
-			.pane(id)
-			.and_then(Pane::file)
-			.is_some_and(|b| b.dirty)
-		{
+		let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+			continue;
+		};
+		let dirty_files: Vec<FileRef> = std::iter::once((block.file.clone(), block.dirty))
+			.chain(block.held.iter().map(|h| (h.file.clone(), h.dirty)))
+			.filter(|(_, dirty)| *dirty)
+			.map(|(file, _)| file)
+			.collect();
+		if dirty_files.is_empty() {
 			continue;
 		}
-		let doc = files.doc_of_block(id).map(|d| d.id);
-		let kept = doc.is_some_and(|doc| {
-			docs.contains(&doc)
-				|| files
-					.blocks
-					.iter()
-					.any(|s| s.doc == doc && !closing.contains(&s.id))
-		});
-		if !kept {
+		let mut lost = false;
+		for file in dirty_files {
+			let doc = files.doc_of(&file).map(|d| d.id);
+			let kept = doc.is_some_and(|doc| {
+				docs.contains(&doc)
+					|| app
+						.session
+						.panes
+						.iter()
+						.any(|p| !closing.contains(&p.id) && p.file().is_some_and(|b| b.holds(&file)))
+			});
+			if !kept {
+				lost = true;
+				docs.extend(doc);
+			}
+		}
+		if lost {
 			losing.push(id);
-			docs.extend(doc);
 		}
 	}
 	losing
@@ -141,7 +168,18 @@ pub fn guard_close(app: &mut Tern, target: guard::Target) -> bool {
 	let names: Vec<&str> = unsaved
 		.iter()
 		.filter_map(|&id| app.session.pane(id).and_then(Pane::file))
-		.map(|b| b.file.name())
+		.flat_map(|b| {
+			let mut names = Vec::new();
+			if b.dirty {
+				names.push(b.file.name());
+			}
+			for held in &b.held {
+				if held.dirty {
+					names.push(held.file.name());
+				}
+			}
+			names
+		})
 		.collect();
 	let message = match names.as_slice() {
 		[] => return false,
@@ -227,24 +265,58 @@ pub(super) fn swap_to_table(app: &mut Tern, id: u64) {
 
 /// Writes block `block`'s text; returns its document, unless it has none.
 pub(super) fn save_block(app: &mut Tern, block: u64) -> Option<u64> {
-	let doc = app.files.doc_of_block(block)?.id;
-	app.files.client.save(doc, None, None);
-	let now = app.ui.now;
-	if let Some(d) = app.files.doc_mut(doc) {
-		d.saving = Some(now);
-		d.savers.push_back(None);
+	let docs = dirty_docs(app, block);
+	let mut last = None;
+	for doc in docs {
+		app.files.client.save(doc, None, None);
+		let now = app.ui.now;
+		if let Some(d) = app.files.doc_mut(doc) {
+			d.saving = Some(now);
+			d.savers.push_back(None);
+		}
+		last = Some(doc);
 	}
-	Some(doc)
+	last.or_else(|| app.files.doc_of_block(block).map(|d| d.id))
+}
+
+/// Documents of dirty files `block` holds.
+pub(super) fn dirty_docs(app: &Tern, block: u64) -> Vec<u64> {
+	let Some(file) = app.session.pane(block).and_then(Pane::file) else {
+		return Vec::new();
+	};
+	let mut docs = Vec::new();
+	if file.dirty
+		&& let Some(doc) = app.files.doc_of_block(block)
+	{
+		docs.push(doc.id);
+	}
+	for held in &file.held {
+		if held.dirty
+			&& let Some(doc) = app.files.doc_of(&held.file)
+			&& !docs.contains(&doc.id)
+		{
+			docs.push(doc.id);
+		}
+	}
+	docs
 }
 
 /// Writes block `block`'s text; once written, the block leaves as `leave`
 /// says.
 pub(super) fn save_then(app: &mut Tern, block: u64, leave: Leave) {
-	let Some(doc) = save_block(app, block) else {
+	let docs = dirty_docs(app, block);
+	if docs.is_empty() {
+		let _ = save_block(app, block);
 		return;
-	};
-	if let Some(d) = app.files.doc_mut(doc) {
-		d.leaving.push((block, leave));
+	}
+	for doc in docs {
+		app.files.client.save(doc, None, None);
+		let now = app.ui.now;
+		if let Some(d) = app.files.doc_mut(doc) {
+			d.saving = Some(now);
+			d.savers.push_back(None);
+			d.leaving.push((block, leave.clone()));
+		}
 	}
 }
 
@@ -267,7 +339,7 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 		},
 		1 => {
 			for &id in blocks {
-				if let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) {
+				for doc in dirty_docs(app, id) {
 					app.files.client.revert(doc);
 				}
 			}
@@ -288,16 +360,15 @@ pub(super) fn go_on(app: &mut Tern, target: guard::Target) {
 /// Goes on with the close waiting on saves once they all ended; whether it
 /// did.
 pub(super) fn poll_close(app: &mut Tern) -> bool {
-	let files = &app.files;
-	let written = files
-		.settling
-		.after_saves
-		.as_ref()
-		.is_some_and(|(_, blocks)| {
-			blocks
-				.iter()
-				.all(|&id| files.doc_of_block(id).is_none_or(|d| d.saving.is_none()))
-		});
+	let Some((_, blocks)) = app.files.settling.after_saves.as_ref() else {
+		return false;
+	};
+	let blocks = blocks.clone();
+	let written = blocks.iter().all(|&id| {
+		dirty_docs(app, id)
+			.iter()
+			.all(|&doc| app.files.doc(doc).is_none_or(|d| d.saving.is_none()))
+	});
 	let Some((target, _)) = app.files.settling.after_saves.take_if(|_| written) else {
 		return false;
 	};
@@ -357,10 +428,19 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		},
 		(Ask::Close(block), DialogResult::Message { button: 1, .. }) => {
 			// Don't Save: the unsaved text goes with the block.
-			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
+			for doc in dirty_docs(app, block) {
 				app.files.client.revert(doc);
 			}
 			app.session.close_pane(block);
+		},
+		(Ask::CloseTab { block, file }, DialogResult::Message { button: 0, .. }) => {
+			save_then_tab(app, block, file);
+		},
+		(Ask::CloseTab { block, file }, DialogResult::Message { button: 1, .. }) => {
+			if let Some(doc) = app.files.doc_of(&file).map(|d| d.id) {
+				app.files.client.revert(doc);
+			}
+			finish_close_file(app, block, &file);
 		},
 		// Save, then the table once it is written.
 		(Ask::Table(block), DialogResult::Message { button: 0, .. }) => {
@@ -390,4 +470,108 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		_ => {},
 	}
 	app.render();
+}
+
+/// The strip index of `file` in block `block`.
+fn tab_index(app: &Tern, block: u64, file: &FileRef) -> Option<usize> {
+	app.session
+		.pane(block)
+		.and_then(Pane::file)
+		.and_then(|b| b.tab_of(file))
+}
+
+/// Whether closing `file` in block `block` loses unsaved text.
+fn tab_loses_text(app: &Tern, block: u64, file: &FileRef) -> bool {
+	let dirty = app
+		.session
+		.pane(block)
+		.and_then(Pane::file)
+		.is_some_and(|b| {
+			if &b.file == file {
+				b.dirty
+			} else {
+				b.held.iter().any(|h| &h.file == file && h.dirty)
+			}
+		});
+	dirty && app.session.blocks_showing(file) == [block]
+}
+
+/// Closes one file tab, asking first when it holds unsaved text no other
+/// block keeps. Closing the last tab closes the pane.
+pub fn close_file_tab(app: &mut Tern, block: u64, index: usize) -> bool {
+	let count = app
+		.session
+		.pane(block)
+		.and_then(Pane::file)
+		.map_or(0, crate::session::file::FileBlock::tab_count);
+	if count <= 1 {
+		return close_pane(app, block);
+	}
+	let Some(file) = app
+		.session
+		.pane(block)
+		.and_then(Pane::file)
+		.and_then(|b| b.file_at(index).cloned())
+	else {
+		return false;
+	};
+	if !tab_loses_text(app, block, &file) {
+		finish_close_file(app, block, &file);
+		return true;
+	}
+	let name = file.name().to_owned();
+	let message = MessageBox {
+		kind:     MessageKind::Warning,
+		title:    Some(stencil_i18n::tr!("files_carly.file_close.close").into_owned()),
+		message:  stencil_i18n::tr!(
+			"files_carly.file_close.save_changes_to_name",
+			name = stencil_i18n::Arg::display(&name)
+		),
+		detail:   Some(
+			stencil_i18n::tr!("files_carly.file_close.your_changes_are_lost_if_you_don_t_save_them")
+				.into_owned(),
+		),
+		buttons:  vec![
+			stencil_i18n::tr!("files_carly.file_close.save").into_owned(),
+			stencil_i18n::tr!("files_carly.file_close.don_t_save").into_owned(),
+			stencil_i18n::tr!("files_carly.file_close.cancel").into_owned(),
+		],
+		default:  0,
+		cancel:   Some(2),
+		checkbox: None,
+	};
+	ask_message(app, message, Ask::CloseTab { block, file });
+	false
+}
+
+/// Closes the tab showing `file` in block `block`, if that tab is still there.
+pub(super) fn finish_close_file(app: &mut Tern, block: u64, file: &FileRef) {
+	let Some(index) = tab_index(app, block, file) else {
+		return;
+	};
+	let active = app
+		.session
+		.pane(block)
+		.and_then(Pane::file)
+		.is_some_and(|b| index == b.tab as usize);
+	if active {
+		record(app, Some(block));
+	}
+	app.session.close_file_tab(block, index);
+	app.render();
+}
+
+/// Saves `file`, then closes its tab once the write finishes.
+fn save_then_tab(app: &mut Tern, block: u64, file: FileRef) {
+	let Some(doc) = app.files.doc_of(&file).map(|d| d.id) else {
+		finish_close_file(app, block, &file);
+		return;
+	};
+	app.files.client.save(doc, None, None);
+	let now = app.ui.now;
+	if let Some(d) = app.files.doc_mut(doc) {
+		d.saving = Some(now);
+		d.savers.push_back(None);
+		d.leaving.push((block, Leave::CloseTab(file)));
+	}
 }

@@ -60300,6 +60300,12 @@ vi = "Ghi đè tệp thực thi của server theo từng ngôn ngữ, dưới d�
 zh-Hans = "按语言覆盖服务器程序，格式为以分号分隔的 `lang=command [args]` 条目。"
 zh-Hant = "依語言覆寫伺服器程式，格式為以分號分隔的 `lang=command [args]` 項目。"
 
+[prefs.files.file_tabs]
+en = "File tabs in a split"
+
+[prefs.files.file_tabs_hint]
+en = "Ordinary opens add a tab in the last focused file split instead of replacing the file or splitting again."
+
 [prefs.files.vim_mode]
 en = "Vim mode"
 ar = "وضع Vim"

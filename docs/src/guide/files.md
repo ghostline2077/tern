@@ -44,7 +44,7 @@ Download to this machine** move files between the host and your computer.
 
 ## File blocks
 
-A file block is an editor. Open one with:
+A file block is an editor. Settings › Files & Editor › **File tabs in a split** keeps one file split and opens further files as tabs in its header. Open one with:
 
 - **Open file…** ⌘P (Ctrl+F12), which finds files by name.
 - **Search in project…** ⇧⌘F (Ctrl+Alt+Shift+F), or Find pressed again in

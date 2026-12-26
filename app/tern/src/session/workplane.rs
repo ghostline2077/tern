@@ -334,7 +334,7 @@ impl Session {
 			self
 				.pane(t.pane)
 				.and_then(Pane::file)
-				.is_some_and(|block| block.file == file)
+				.is_some_and(|block| block.holds(&file))
 		});
 		if shown || hosts::host_of(sheet) != file.host {
 			return None;

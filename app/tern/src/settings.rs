@@ -1396,6 +1396,9 @@ pub struct FileSettings {
 	pub edit_prediction_model:    String,
 	/// Vim modal editing in file code views.
 	pub vim_mode:                 bool,
+	/// Ordinary opens add a tab in the last focused file split instead of
+	/// replacing the file or splitting again.
+	pub file_tabs:                bool,
 }
 
 /// Whether this build is the phone client (iOS, Android): its file

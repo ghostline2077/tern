@@ -406,7 +406,19 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			mark_dirty(app, doc, !clean);
 			for (id, leave) in leaving {
 				match leave {
-					Leave::Close => app.session.close_pane(id),
+					Leave::Close => {
+						if dirty_docs(app, id)
+							.iter()
+							.any(|&other| app.files.doc(other).is_some_and(|d| d.saving.is_some()))
+						{
+							if let Some(d) = app.files.doc_mut(doc) {
+								d.leaving.push((id, leave));
+							}
+						} else {
+							app.session.close_pane(id);
+						}
+					},
+					Leave::CloseTab(file) => finish_close_file(app, id, &file),
 					Leave::Table => swap_to_table(app, id),
 					Leave::Stage => disk::staged(app, id),
 				}
